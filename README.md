@@ -1,3 +1,7 @@
+This script should be run before others and as early as possible.
+
+Running it during an active round will change the gamemode after the round ends.
+
 # Requirements
 
 1. [`VScript-Utils`](https://github.com/x07x08/VScript-Utils) inside a folder named `utils` following this structure: `vscripts/arena_respawn/utils`.
