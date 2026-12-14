@@ -147,6 +147,8 @@ selfPlugin.DeinitPlayers <- function() {
 
 selfPlugin.RemovePlayerProtection <- function(hClient, hClientScope) {
     if (!utils.IsValidClient(hClient)) {
+        // Gets cancelled if the player leaves anyways
+
         return
     }
 
@@ -433,9 +435,9 @@ selfPlugin.OnClientDisconnect <- function(hParams) {
         return
     }
 
-    local spScope = hClientScope[spns]
+    local spScope = hClientScope[spns][plugName]
 
-    if (("InProtList" in spScope) && spScope.InProtList) {
+    if (spScope.InProtList) {
         spScope.InProtList = false
 
         local index = selfPlugin.ProtPlayers.find(hClient)
@@ -458,6 +460,10 @@ selfPlugin.OnScriptHook_OnTakeDamage <- selfPlugin.OnTakeDamage
 local spTblRef = ROOT[spns]
 
 if (!(plugName in spTblRef)) {
+    spTblRef[plugName] <- selfPlugin
+} else {
+    delete spTblRef[plugName]
+
     spTblRef[plugName] <- selfPlugin
 }
 
