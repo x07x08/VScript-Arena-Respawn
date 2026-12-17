@@ -27,3 +27,13 @@ Use the `script` command or other ways to change them.
 |`BlockSecondaryTime`|`5.0`|Duration of post-respawn secondary attack blocking.|
 |`AllowSelfDamage`|`true`|Let protected players damage themselves.|
 |`ProtColor`|`(255 << 0) \| (255 << 8) \| (255 << 16) \| (128 << 24)`|Color of protected players.<br/>32-bit (unsigned) integer representing a `RGBA` value.|
+|`TeleportOnDeath`|`true`|Teleport fake respawned players on death.|
+
+# Script functions
+
+They can be accessed in the same way as the variables.
+
+|Name|Description|
+|-|-|
+|`EnableFakeRespawn()`|Enable fake respawning.<br/>Players can move while dead, but they will not be alive while they're protected.|
+|`DisableFakeRespawn()`|Disable fake respawning.|
