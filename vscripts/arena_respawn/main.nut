@@ -30,6 +30,7 @@ local selfPlugin = {
     BlockSecondaryTime = 5.0,
     AllowSelfDamage = true,
     ProtColor = (255 << 0) | (255 << 8) | (255 << 16) | (128 << 24),
+    TeleportOnDeath = true,
 }
 
 local parentFolder = "arena_respawn"
@@ -43,6 +44,7 @@ local spns = utilsInfo.spns
 local entSPScopeStr = "::" + spns + "[" + "\"" + plugName + "\"" + "]"
 local remProtStr = entSPScopeStr + "." + "RemovePlayerProtection(self, this)"
 local blockAttStr = entSPScopeStr + "." + "BlockPlayerAttack(self, this)"
+local safeRespStr = entSPScopeStr + "." + "SafePlayerRespawn(self)"
 
 local utilsScripts = [
     "defines.nut",
@@ -56,13 +58,34 @@ foreach (script in utilsScripts) {
 
 local hGameRules = Entities.FindByClassname(null, "tf_gamerules")
 
+local m_lifeState = "m_lifeState"
+local m_nRenderMode = "m_nRenderMode"
+local m_clrRender = "m_clrRender"
+local m_hMyWeapons = "DataMap.m_hMyWeapons"
+local m_flNextPrimaryAttack = "m_flNextPrimaryAttack"
+local m_flNextSecondaryAttack = "m_flNextSecondaryAttack"
+local m_nGameType = "m_nGameType"
+local m_iDesiredPlayerClass = "m_Shared.m_iDesiredPlayerClass"
+local m_flNextRespawnWave = "m_flNextRespawnWave"
+
 local playerCol = COLLISION_GROUP_PLAYER
 local playerSolidFl = FSOLID_NOT_STANDABLE
 local playerSolidT = SOLID_BBOX
 
 local protCol = COLLISION_GROUP_DEBRIS_TRIGGER
-local protSolidFl = 22
+local protSolidFl = FSOLID_NOT_STANDABLE | FSOLID_NOT_SOLID | FSOLID_CUSTOMBOXTEST
 local protSolidT = SOLID_NONE
+
+local fakeRespawnMode = false
+
+local spTblRef = ROOT[spns]
+
+if (plugName in spTblRef) {
+    spTblRef[plugName].DisableArenaRes()
+    spTblRef[plugName].DisableFakeRespawn()
+
+    delete spTblRef[plugName]
+}
 
 selfPlugin.InitPlayer <- function(hClient) {
     local hClientScope = hClient.GetScriptScope()
@@ -73,15 +96,69 @@ selfPlugin.InitPlayer <- function(hClient) {
 
     local spScope = hClientScope[spns]
 
-    if (plugName in spScope) {
-        return
-    }
+    //if (plugName in spScope) {
+    //    return
+    //}
 
     spScope[plugName] <- {
         SpawnTime = 0.0,
+        RemProtDelay = 0.0,
         DamageProtection = false,
         CollisionProtection = false,
         InProtList = false,
+        LifeStateChanged = false,
+        DeathPos = null,
+        DeathVel = null,
+        DeathAng = null,
+    }
+}
+
+selfPlugin.RemovePlayerProtection <- function(hClient, hClientScope, bForce = false) {
+    if (!utils.IsValidClient(hClient)) {
+        return
+    }
+
+    local spScope = hClientScope[spns][plugName]
+
+    if (!bForce && ((Time() - spScope.SpawnTime) < spScope.RemProtDelay)) {
+        return
+    }
+
+    //utils.CPrintToChat(hClient, "Removed protection")
+
+    if (spScope.LifeStateChanged) {
+        spScope.LifeStateChanged = false
+
+        if (hClient.GetTeam() > TEAM_SPECTATOR) {
+            SetPropInt(hClient, m_lifeState, LIFE_ALIVE)
+        }
+    }
+
+    if (spScope.DamageProtection) {
+        spScope.DamageProtection = false
+    }
+
+    if (spScope.CollisionProtection) {
+        spScope.CollisionProtection = false
+
+        if (utils.IsPlayerAlive(hClient)) {
+            hClient.SetCollisionGroup(playerCol)
+            hClient.SetSolidFlags(playerSolidFl)
+            hClient.SetSolid(playerSolidT)
+        }
+    }
+
+    if (spScope.InProtList) {
+        spScope.InProtList = false
+
+        local index = selfPlugin.ProtPlayers.find(hClient)
+
+        if (index != null) {
+            selfPlugin.ProtPlayers.remove(index)
+        }
+
+        SetPropInt(hClient, m_nRenderMode, kRenderNormal)
+        SetPropInt(hClient, m_clrRender, -1)
     }
 }
 
@@ -98,11 +175,19 @@ selfPlugin.DeinitPlayer <- function(hClient) {
         return
     }
 
+    selfPlugin.RemovePlayerProtection(hClient, hClientScope, true)
+    selfPlugin.AllowPlayerAttack(hClient, hClientScope)
+
     spScope = spScope[plugName]
     spScope.SpawnTime = 0.0
+    spScope.RemProtDelay = 0.0
     spScope.DamageProtection = false
     spScope.CollisionProtection = false
     spScope.InProtList = false
+    spScope.LifeStateChanged = false
+    spScope.DeathPos = null
+    spScope.DeathVel = null
+    spScope.DeathAng = null
 }
 
 selfPlugin.InitPlayers <- function() {
@@ -145,49 +230,6 @@ selfPlugin.DeinitPlayers <- function() {
     selfPlugin.ProtPlayers.clear()
 }
 
-selfPlugin.RemovePlayerProtection <- function(hClient, hClientScope) {
-    if (!utils.IsValidClient(hClient)) {
-        // Gets cancelled if the player leaves anyways
-
-        return
-    }
-
-    local spScope = hClientScope[spns][plugName]
-
-    if ((Time() - spScope.SpawnTime) < selfPlugin.ProtectionTime) {
-        return
-    }
-
-    //utils.CPrintToChat(hClient, "Removed protection")
-
-    if (spScope.DamageProtection) {
-        spScope.DamageProtection = false
-    }
-
-    if (spScope.CollisionProtection) {
-        spScope.CollisionProtection = false
-
-        if (utils.IsPlayerAlive(hClient)) {
-            hClient.SetCollisionGroup(playerCol)
-            hClient.SetSolidFlags(playerSolidFl)
-            hClient.SetSolid(playerSolidT)
-        }
-    }
-
-    if (spScope.InProtList) {
-        spScope.InProtList = false
-
-        local index = selfPlugin.ProtPlayers.find(hClient)
-
-        if (index != null) {
-            selfPlugin.ProtPlayers.remove(index)
-        }
-
-        SetPropInt(hClient, "m_nRenderMode", kRenderNormal)
-        SetPropInt(hClient, "m_clrRender", -1)
-    }
-}
-
 selfPlugin.ProtectPlayer <- function(hClient, hClientScope) {
     local spScope = hClientScope[spns][plugName]
 
@@ -211,8 +253,27 @@ selfPlugin.ProtectPlayer <- function(hClient, hClientScope) {
 
         selfPlugin.ProtPlayers.append(hClient)
 
-        SetPropInt(hClient, "m_nRenderMode", kRenderTransColor)
-        SetPropInt(hClient, "m_clrRender", selfPlugin.ProtColor)
+        SetPropInt(hClient, m_nRenderMode, kRenderTransColor)
+        SetPropInt(hClient, m_clrRender, selfPlugin.ProtColor)
+    }
+
+    if (fakeRespawnMode && !spScope.LifeStateChanged && (spScope.DeathPos != null)) {
+        spScope.LifeStateChanged = true
+
+        SetPropInt(hClient, m_lifeState, LIFE_DEAD)
+
+        if (selfPlugin.TeleportOnDeath) {
+            hClient.Teleport(
+                true, spScope.DeathPos,
+                false, QAngle(),
+                true, spScope.DeathVel
+            )
+            hClient.SnapEyeAngles(spScope.DeathAng)
+        }
+
+        spScope.DeathPos = null
+        spScope.DeathAng = null
+        spScope.DeathVel = null
     }
 }
 
@@ -222,12 +283,12 @@ selfPlugin.BlockPlayerAttack <- function(hClient, hClientScope) {
     local hWeapon = null
 
     for (local iSlot = 0; iSlot < 5; iSlot++) {
-        hWeapon = GetPropEntityArray(hClient, "m_hMyWeapons", iSlot)
+        hWeapon = GetPropEntityArray(hClient, m_hMyWeapons, iSlot)
 
         if (selfPlugin.BlockPrimaryAtt) {
             SetPropFloat(
                 hWeapon,
-                "m_flNextPrimaryAttack",
+                m_flNextPrimaryAttack,
                 spScope.SpawnTime + selfPlugin.BlockPrimaryTime
             )
         }
@@ -235,8 +296,35 @@ selfPlugin.BlockPlayerAttack <- function(hClient, hClientScope) {
         if (selfPlugin.BlockSecondaryAtt) {
             SetPropFloat(
                 hWeapon,
-                "m_flNextSecondaryAttack",
+                m_flNextSecondaryAttack,
                 spScope.SpawnTime + selfPlugin.BlockSecondaryTime
+            )
+        }
+    }
+}
+
+selfPlugin.AllowPlayerAttack <- function(hClient, hClientScope) {
+    local cT = Time()
+    local spScope = hClientScope[spns][plugName]
+
+    local hWeapon = null
+
+    for (local iSlot = 0; iSlot < 5; iSlot++) {
+        hWeapon = GetPropEntityArray(hClient, m_hMyWeapons, iSlot)
+
+        if (selfPlugin.BlockPrimaryAtt) {
+            SetPropFloat(
+                hWeapon,
+                m_flNextPrimaryAttack,
+                cT
+            )
+        }
+
+        if (selfPlugin.BlockSecondaryAtt) {
+            SetPropFloat(
+                hWeapon,
+                m_flNextSecondaryAttack,
+                cT
             )
         }
     }
@@ -265,6 +353,7 @@ selfPlugin.OnPlayerSpawn <- function(hParams) {
     local spScope = hClientScope[spns][plugName]
 
     spScope.SpawnTime = Time()
+    spScope.RemProtDelay = selfPlugin.ProtectionTime
 
     if (!selfPlugin.CanProtect || (selfPlugin.ProtectionTime < 0.0)) {
         return
@@ -332,10 +421,10 @@ selfPlugin.EnableArenaRes <- function() {
 
     // Technically arena is active and will be disabled
 
-    prevGameMode = GetPropInt(hGameRules, "m_nGameType")
+    prevGameMode = GetPropInt(hGameRules, m_nGameType)
 
     if (prevGameMode == TF_GAMETYPE_ARENA) {
-        SetPropInt(hGameRules, "m_nGameType", TF_GAMETYPE_UNKNOWN)
+        SetPropInt(hGameRules, m_nGameType, TF_GAMETYPE_UNKNOWN)
     }
 }
 
@@ -349,7 +438,73 @@ selfPlugin.DisableArenaRes <- function() {
     selfPlugin.DeinitPlayers()
 
     if (prevGameMode == TF_GAMETYPE_ARENA) {
-        SetPropInt(hGameRules, "m_nGameType", prevGameMode)
+        SetPropInt(hGameRules, m_nGameType, prevGameMode)
+    }
+}
+
+selfPlugin.SafePlayerRespawn <- function(hClient) {
+    if (utils.IsValidClientEx(hClient, true) ||
+        (GetPropInt(hClient, m_iDesiredPlayerClass) <= TF_CLASS_UNDEFINED) ||
+        (hClient.GetTeam() <= TEAM_SPECTATOR)) {
+        return
+    }
+
+    hClient.ForceRespawn()
+}
+
+selfPlugin.EnableFakeRespawn <- function() {
+    if (fakeRespawnMode) {
+        return
+    }
+
+    fakeRespawnMode = true
+
+    Convars.SetValue("mp_respawnwavetime", "999999")
+
+    local hClient
+
+    for (local iIndex = 1; iIndex <= MAX_PLAYERS; iIndex++) {
+        hClient = PlayerInstanceFromIndex(iIndex)
+
+        if (hClient == null) {
+            continue
+        }
+
+        selfPlugin.SafePlayerRespawn(hClient)
+        SetPropFloatArray(
+            hGameRules,
+            m_flNextRespawnWave,
+            Time(),
+            iIndex
+        )
+    }
+}
+
+selfPlugin.DisableFakeRespawn <- function() {
+    if (!fakeRespawnMode) {
+        return
+    }
+
+    fakeRespawnMode = false
+
+    Convars.SetValue("mp_respawnwavetime", "10")
+
+    local hClient
+
+    for (local iIndex = 1; iIndex <= MAX_PLAYERS; iIndex++) {
+        hClient = PlayerInstanceFromIndex(iIndex)
+
+        if (hClient == null) {
+            continue
+        }
+
+        selfPlugin.SafePlayerRespawn(hClient)
+        SetPropFloatArray(
+            hGameRules,
+            m_flNextRespawnWave,
+            Time(),
+            iIndex
+        )
     }
 }
 
@@ -448,23 +603,68 @@ selfPlugin.OnClientDisconnect <- function(hParams) {
     }
 }
 
+selfPlugin.OnPlayerDeath <- function(hParams) {
+    if (!selfPlugin.Enabled) {
+        return
+    }
+
+    local hClient = GetPlayerFromUserID(hParams.userid)
+    local hClientScope = hClient.GetScriptScope()
+    local spScope = hClientScope[spns][plugName]
+
+    if (!fakeRespawnMode) {
+        return
+    }
+
+    spScope.DeathPos = hClient.GetOrigin()
+    spScope.DeathVel = hClient.GetAbsVelocity()
+    spScope.DeathAng = hClient.EyeAngles()
+
+    DoEntFire(
+        "!self",
+        "RunScriptCode",
+        safeRespStr,
+        0,
+        null,
+        hClient
+    )
+}
+
+selfPlugin.OnPlayerClass <- function(hParams) {
+    if (!selfPlugin.Enabled) {
+        return
+    }
+
+    local hClient = GetPlayerFromUserID(hParams.userid)
+    local hClientScope = hClient.GetScriptScope()
+    local spScope = hClientScope[spns][plugName]
+
+    if (!fakeRespawnMode) {
+        return
+    }
+
+    DoEntFire(
+        "!self",
+        "RunScriptCode",
+        safeRespStr,
+        0,
+        null,
+        hClient
+    )
+}
+
 selfPlugin.OnGameEvent_player_spawn <- selfPlugin.OnPlayerSpawn
 selfPlugin.OnGameEvent_teamplay_round_start <- selfPlugin.OnRoundStart
 selfPlugin.OnGameEvent_teamplay_round_active <- selfPlugin.OnSetupFinished
 selfPlugin.OnGameEvent_arena_round_start <- selfPlugin.OnSetupFinished
 selfPlugin.OnGameEvent_teamplay_round_win <- selfPlugin.OnRoundEnd
 selfPlugin.OnGameEvent_player_disconnect <- selfPlugin.OnClientDisconnect
+selfPlugin.OnGameEvent_player_death <- selfPlugin.OnPlayerDeath
+selfPlugin.OnGameEvent_player_changeclass <- selfPlugin.OnPlayerClass
+selfPlugin.OnGameEvent_player_team <- selfPlugin.OnPlayerClass
 
 selfPlugin.OnScriptHook_OnTakeDamage <- selfPlugin.OnTakeDamage
 
-local spTblRef = ROOT[spns]
-
-if (!(plugName in spTblRef)) {
-    spTblRef[plugName] <- selfPlugin
-} else {
-    delete spTblRef[plugName]
-
-    spTblRef[plugName] <- selfPlugin
-}
+spTblRef[plugName] <- selfPlugin
 
 __CollectGameEventCallbacks(selfPlugin)
